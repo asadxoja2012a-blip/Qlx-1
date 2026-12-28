@@ -37,21 +37,24 @@ jobs:
           fi
           ls -la
 
-      - name: Resolve exact Fabric 26.2 versions
+      - name: Resolve exact Fabric 26.2 and Gradle versions
+        id: resolve
         run: |
           python3 - << 'PYEOF'
-          import json, re, urllib.request
+          import json, os, re, urllib.request
           from pathlib import Path
 
           def fetch(url):
-              req = urllib.request.Request(url, headers={"User-Agent": "BurnoutVisuals-CI/3.3.1"})
+              req = urllib.request.Request(url, headers={"User-Agent": "BurnoutVisuals-CI/3.3.2"})
               with urllib.request.urlopen(req, timeout=25) as r:
                   return r.read().decode("utf-8")
 
+          def ver_nums(v):
+              return [int(x) for x in re.findall(r"\d+", v.split("+")[0].split("-")[0])]
+
           def ver_key(v):
-              nums = [int(x) for x in re.findall(r"\d+", v.split("+")[0])]
-              is_stable = 0 if ("SNAPSHOT" in v or "alpha" in v or "beta" in v) else 1
-              return (nums, is_stable, v)
+              is_stable = 0 if ("SNAPSHOT" in v or "alpha" in v or "beta" in v or "rc" in v.lower() or "milestone" in v.lower()) else 1
+              return (ver_nums(v), is_stable, v)
 
           props_path = Path("gradle.properties")
           props = props_path.read_text(encoding="utf-8")
@@ -61,6 +64,7 @@ jobs:
                   return re.sub(rf"^{key}=.*", f"{key}={val}", text, flags=re.M)
               return text + f"\n{key}={val}\n"
 
+          # 1. Minecraft 26.2
           games = json.loads(fetch("https://meta.fabricmc.net/v2/versions/game"))
           game_ids = [g["version"] for g in games]
           mc_ver = "26.2"
@@ -75,19 +79,22 @@ jobs:
           print("minecraft_version:", mc_ver)
           props = set_prop(props, "minecraft_version", mc_ver)
 
+          # 2. Fabric Loader
           loaders = json.loads(fetch(f"https://meta.fabricmc.net/v2/versions/loader/{mc_ver}"))
           if loaders:
               loader_ver = loaders[0]["loader"]["version"]
               print("loader_version:", loader_ver)
               props = set_prop(props, "loader_version", loader_ver)
 
+          # 3. Fabric Loom
           loom_xml = fetch("https://maven.fabricmc.net/net/fabricmc/fabric-loom/net.fabricmc.fabric-loom.gradle.plugin/maven-metadata.xml")
           loom_vers = re.findall(r"<version>([^<]+)</version>", loom_xml)
           stable_loom = sorted([v for v in loom_vers if "SNAPSHOT" not in v and "alpha" not in v], key=ver_key)
-          loom_ver = stable_loom[-1] if stable_loom else (sorted(loom_vers, key=ver_key)[-1] if loom_vers else "1.15.5")
+          loom_ver = stable_loom[-1] if stable_loom else (sorted(loom_vers, key=ver_key)[-1] if loom_vers else "1.20.2")
           print("loom_version:", loom_ver)
           props = set_prop(props, "loom_version", loom_ver)
 
+          # 4. Fabric API
           fapi_xml = fetch("https://maven.fabricmc.net/net/fabricmc/fabric-api/fabric-api/maven-metadata.xml")
           fapi_vers = re.findall(r"<version>([^<]+)</version>", fapi_xml)
           exact_fapi = sorted([v for v in fapi_vers if v.endswith(f"+{mc_ver}")], key=ver_key)
@@ -100,7 +107,41 @@ jobs:
               props = set_prop(props, "fabric_version", fapi_ver)
 
           props_path.write_text(props, encoding="utf-8")
-          print(props)
+
+          # 5. Read exact minimum Gradle version required by this fabric-loom
+          min_gradle = "9.9.0"
+          try:
+              mod_url = f"https://maven.fabricmc.net/net/fabricmc/fabric-loom/fabric-loom/{loom_ver}/fabric-loom-{loom_ver}.module"
+              mod_json = json.loads(fetch(mod_url))
+              for variant in mod_json.get("variants", []):
+                  attrs = variant.get("attributes", {})
+                  if "org.gradle.plugin.api-version" in attrs:
+                      min_gradle = attrs["org.gradle.plugin.api-version"]
+                      break
+              print("Loom requires Gradle >=", min_gradle)
+          except Exception as e:
+              print("Module metadata fallback:", e)
+
+          gradle_ver = min_gradle
+          try:
+              cur = json.loads(fetch("https://services.gradle.org/versions/current"))
+              cur_v = cur.get("version", "")
+              if cur_v and ver_nums(cur_v) >= ver_nums(min_gradle):
+                  gradle_ver = cur_v
+              else:
+                  all_v = json.loads(fetch("https://services.gradle.org/versions/all"))
+                  candidates = [
+                      x["version"] for x in all_v
+                      if not x.get("snapshot") and not x.get("nightly") and not x.get("rcFor")
+                      and ver_nums(x["version"]) >= ver_nums(min_gradle)
+                  ]
+                  gradle_ver = candidates[0] if candidates else min_gradle
+          except Exception as e:
+              print("Gradle API fallback:", e)
+
+          print("Resolved gradle_version:", gradle_ver)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"gradle_version={gradle_ver}\n")
           PYEOF
 
       - name: Set up Java 25
@@ -109,16 +150,16 @@ jobs:
           java-version: '25'
           distribution: 'temurin'
 
-      - name: Setup Gradle 9.2.0
+      - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '9.2.0'
+          gradle-version: ${{ steps.resolve.outputs.gradle_version }}
 
       - name: Auto-align GUI API for 26.2 if needed
         run: |
           gradle dependencies --no-daemon || true
           python3 - << 'PYEOF'
-          import subprocess, zipfile
+          import re, subprocess, zipfile
           from pathlib import Path
 
           mc_jars = list(Path(".gradle").rglob("*minecraft*.jar")) + list(Path.home().joinpath(".gradle/caches/fabric-loom").rglob("*minecraft*.jar"))
@@ -142,8 +183,10 @@ jobs:
               print("Adapting GUI classes to GuiGraphicsExtractor from", target_jar.name)
               out = subprocess.check_output(["javap", "-cp", str(target_jar), "net.minecraft.client.gui.GuiGraphicsExtractor"], text=True, errors="ignore")
               has_text = " text(" in out and " drawString(" not in out
+              has_text_6arg = bool(re.search(r"text\([^)]*Font[^)]*String[^)]*int[^)]*int[^)]*int[^)]*boolean", out))
               has_centered = " centeredText(" in out and " drawCenteredString(" not in out
               has_item = " item(" in out and " renderItem(" not in out
+              print(f"Flags: text={has_text}, text6={has_text_6arg}, centered={has_centered}, item={has_item}")
 
               for jf in Path("src/main/java").rglob("*.java"):
                   txt = jf.read_text(encoding="utf-8")
@@ -156,11 +199,14 @@ jobs:
                       txt = txt.replace('method = "render", at = @At("TAIL")', 'method = "extractRenderState", at = @At("TAIL")')
                       if has_text:
                           txt = txt.replace(".drawString(", ".text(")
+                          if not has_text_6arg:
+                              txt = re.sub(r"(\.text\([^;]*?),\s*(?:false|true)\)", r"\1)", txt)
                       if has_centered:
                           txt = txt.replace(".drawCenteredString(", ".centeredText(")
                       if has_item:
                           txt = txt.replace(".renderItem(", ".item(")
                       jf.write_text(txt, encoding="utf-8")
+                      print("  Adapted:", jf)
           PYEOF
 
       - name: Build Mod JAR
