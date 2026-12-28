@@ -17,7 +17,7 @@ jobs:
       - name: Unpack latest Burnout ZIP archive cleanly
         run: |
           ZIP_FILE=""
-          for pattern in "*BNV*.zip" "*26.2*.zip" "*.zip"; do
+          for pattern in "*Fixed*.zip" "*BNV*.zip" "*26.2*.zip" "*.zip"; do
             FOUND=$(ls -1 $pattern 2>/dev/null | sort | tail -n 1 || true)
             if [ -n "$FOUND" ]; then
               ZIP_FILE="$FOUND"
@@ -45,7 +45,7 @@ jobs:
           from pathlib import Path
 
           def fetch(url):
-              req = urllib.request.Request(url, headers={"User-Agent": "BurnoutVisuals-CI/3.3.2"})
+              req = urllib.request.Request(url, headers={"User-Agent": "BurnoutVisuals-CI/3.3.3"})
               with urllib.request.urlopen(req, timeout=25) as r:
                   return r.read().decode("utf-8")
 
@@ -64,7 +64,6 @@ jobs:
                   return re.sub(rf"^{key}=.*", f"{key}={val}", text, flags=re.M)
               return text + f"\n{key}={val}\n"
 
-          # 1. Minecraft 26.2
           games = json.loads(fetch("https://meta.fabricmc.net/v2/versions/game"))
           game_ids = [g["version"] for g in games]
           mc_ver = "26.2"
@@ -79,14 +78,12 @@ jobs:
           print("minecraft_version:", mc_ver)
           props = set_prop(props, "minecraft_version", mc_ver)
 
-          # 2. Fabric Loader
           loaders = json.loads(fetch(f"https://meta.fabricmc.net/v2/versions/loader/{mc_ver}"))
           if loaders:
               loader_ver = loaders[0]["loader"]["version"]
               print("loader_version:", loader_ver)
               props = set_prop(props, "loader_version", loader_ver)
 
-          # 3. Fabric Loom
           loom_xml = fetch("https://maven.fabricmc.net/net/fabricmc/fabric-loom/net.fabricmc.fabric-loom.gradle.plugin/maven-metadata.xml")
           loom_vers = re.findall(r"<version>([^<]+)</version>", loom_xml)
           stable_loom = sorted([v for v in loom_vers if "SNAPSHOT" not in v and "alpha" not in v], key=ver_key)
@@ -94,7 +91,6 @@ jobs:
           print("loom_version:", loom_ver)
           props = set_prop(props, "loom_version", loom_ver)
 
-          # 4. Fabric API
           fapi_xml = fetch("https://maven.fabricmc.net/net/fabricmc/fabric-api/fabric-api/maven-metadata.xml")
           fapi_vers = re.findall(r"<version>([^<]+)</version>", fapi_xml)
           exact_fapi = sorted([v for v in fapi_vers if v.endswith(f"+{mc_ver}")], key=ver_key)
@@ -108,7 +104,6 @@ jobs:
 
           props_path.write_text(props, encoding="utf-8")
 
-          # 5. Read exact minimum Gradle version required by this fabric-loom
           min_gradle = "9.9.0"
           try:
               mod_url = f"https://maven.fabricmc.net/net/fabricmc/fabric-loom/fabric-loom/{loom_ver}/fabric-loom-{loom_ver}.module"
@@ -118,9 +113,8 @@ jobs:
                   if "org.gradle.plugin.api-version" in attrs:
                       min_gradle = attrs["org.gradle.plugin.api-version"]
                       break
-              print("Loom requires Gradle >=", min_gradle)
-          except Exception as e:
-              print("Module metadata fallback:", e)
+          except Exception:
+              pass
 
           gradle_ver = min_gradle
           try:
@@ -136,8 +130,8 @@ jobs:
                       and ver_nums(x["version"]) >= ver_nums(min_gradle)
                   ]
                   gradle_ver = candidates[0] if candidates else min_gradle
-          except Exception as e:
-              print("Gradle API fallback:", e)
+          except Exception:
+              pass
 
           print("Resolved gradle_version:", gradle_ver)
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
@@ -155,62 +149,49 @@ jobs:
         with:
           gradle-version: ${{ steps.resolve.outputs.gradle_version }}
 
-      - name: Auto-align GUI API for 26.2 if needed
+      - name: Verify MC 26.2 GUI signatures safely
         run: |
           gradle dependencies --no-daemon || true
           python3 - << 'PYEOF'
-          import re, subprocess, zipfile
+          import re, zipfile
           from pathlib import Path
 
           mc_jars = list(Path(".gradle").rglob("*minecraft*.jar")) + list(Path.home().joinpath(".gradle/caches/fabric-loom").rglob("*minecraft*.jar"))
-          target_jar = None
-          uses_extractor = False
+          mc_jar = None
+          has_extractor = False
+          has_guigraphics = False
           for jar in mc_jars:
               try:
                   with zipfile.ZipFile(jar, "r") as zf:
                       names = set(zf.namelist())
                       if "net/minecraft/client/gui/GuiGraphicsExtractor.class" in names:
-                          uses_extractor = True
-                          target_jar = jar
+                          has_extractor = True
+                          mc_jar = jar
                           break
                       if "net/minecraft/client/gui/GuiGraphics.class" in names:
-                          target_jar = jar
+                          has_guigraphics = True
+                          mc_jar = jar
                           break
               except Exception:
                   pass
 
-          if uses_extractor and target_jar:
-              print("Adapting GUI classes to GuiGraphicsExtractor from", target_jar.name)
-              out = subprocess.check_output(["javap", "-cp", str(target_jar), "net.minecraft.client.gui.GuiGraphicsExtractor"], text=True, errors="ignore")
-              has_text = " text(" in out and " drawString(" not in out
-              has_text_6arg = bool(re.search(r"text\([^)]*Font[^)]*String[^)]*int[^)]*int[^)]*int[^)]*boolean", out))
-              has_centered = " centeredText(" in out and " drawCenteredString(" not in out
-              has_item = " item(" in out and " renderItem(" not in out
-              print(f"Flags: text={has_text}, text6={has_text_6arg}, centered={has_centered}, item={has_item}")
-
-              for jf in Path("src/main/java").rglob("*.java"):
-                  txt = jf.read_text(encoding="utf-8")
-                  if "GuiGraphics" in txt:
-                      txt = txt.replace("net.minecraft.client.gui.GuiGraphics", "net.minecraft.client.gui.GuiGraphicsExtractor")
-                      txt = txt.replace("GuiGraphics", "GuiGraphicsExtractor")
-                      txt = txt.replace("public void render(GuiGraphicsExtractor", "public void extractRenderState(GuiGraphicsExtractor")
-                      txt = txt.replace("super.render(g, mouseX, mouseY, delta);", "super.extractRenderState(g, mouseX, mouseY, delta);")
-                      txt = txt.replace('method = "renderTransparentBackground"', 'method = "extractTransparentBackground"')
-                      txt = txt.replace('method = "render", at = @At("TAIL")', 'method = "extractRenderState", at = @At("TAIL")')
-                      if has_text:
-                          txt = txt.replace(".drawString(", ".text(")
-                          if not has_text_6arg:
-                              txt = re.sub(r"(\.text\([^;]*?),\s*(?:false|true)\)", r"\1)", txt)
-                      if has_centered:
-                          txt = txt.replace(".drawCenteredString(", ".centeredText(")
-                      if has_item:
-                          txt = txt.replace(".renderItem(", ".item(")
-                      jf.write_text(txt, encoding="utf-8")
-                      print("  Adapted:", jf)
+          print(f"Detected MC JAR={mc_jar}, GuiGraphicsExtractor={has_extractor}, GuiGraphics={has_guigraphics}")
+          for jf in Path("src/main/java").rglob("*.java"):
+              txt = jf.read_text(encoding="utf-8")
+              orig = txt
+              if has_extractor:
+                  txt = re.sub(r"\bGuiGraphics\b", "GuiGraphicsExtractor", txt)
+              elif has_guigraphics:
+                  txt = re.sub(r"\bGuiGraphicsExtractor\b", "GuiGraphics", txt)
+                  txt = txt.replace("public void extractRenderState(", "public void render(")
+                  txt = txt.replace("super.extractRenderState(", "super.render(")
+              if txt != orig:
+                  jf.write_text(txt, encoding="utf-8")
+                  print("Normalized:", jf)
           PYEOF
 
       - name: Build Mod JAR
-        run: gradle build --no-daemon --stacktrace
+        run: gradle build --no-daemon
 
       - name: Upload Mod Artifact
         uses: actions/upload-artifact@v4
