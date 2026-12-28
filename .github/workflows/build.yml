@@ -1,0 +1,59 @@
+name: Build Burnout Visuals 3.2 (1.26.2)
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Unpack ZIP archive if needed
+        run: |
+          if [ ! -f "build.gradle" ]; then
+            ZIP_FILE=$(ls -t *.zip 2>/dev/null | head -n 1)
+            if [ -n "$ZIP_FILE" ]; then
+              echo "Распаковка $ZIP_FILE..."
+              unzip -o "$ZIP_FILE" -x ".github/*" -d .
+              if [ ! -f "build.gradle" ]; then
+                SUBDIR=$(find . -maxdepth 2 -name "build.gradle" -printf "%h\n" | head -n 1)
+                if [ -n "$SUBDIR" ] && [ "$SUBDIR" != "." ]; then
+                  cp -r "$SUBDIR"/* .
+                fi
+              fi
+            fi
+          fi
+          ls -la
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.12.1'
+
+      - name: Show build configuration
+        run: cat gradle.properties
+
+      - name: Build Mod JAR
+        run: gradle build --no-daemon --stacktrace
+
+      - name: Upload Mod Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: burnout-visuals-1.26.2-jar
+          path: |
+            build/libs/*.jar
+            !build/libs/*-sources.jar
+            !build/libs/*-dev.jar
+            
