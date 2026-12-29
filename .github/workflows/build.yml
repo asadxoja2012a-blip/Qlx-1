@@ -12,18 +12,21 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Auto-unpack ZYR ZIP if uploaded as archive
+      - name: Unpack ZYR Client ZIP cleanly
         shell: bash
         run: |
           ZIP_FILE=""
-          if [ -f "ZYR_Client_26.2.zip" ]; then
-            ZIP_FILE="ZYR_Client_26.2.zip"
-          elif [ ! -f "build.gradle" ]; then
-            ZIP_FILE=$(find . -maxdepth 2 -name "*.zip" | head -n 1)
+          if [ -f "ZYR_Client_26.2_READY.zip" ]; then
+            ZIP_FILE="ZYR_Client_26.2_READY.zip"
+          elif [ -f "ZYR_Client_26.2_FULL.zip" ]; then
+            ZIP_FILE="ZYR_Client_26.2_FULL.zip"
+          else
+            ZIP_FILE=$(ls -1t *ZYR*Client*.zip *.zip 2>/dev/null | grep -v "Grey_PvP" | head -n 1 || true)
           fi
-          if [ -n "$ZIP_FILE" ]; then
-            echo "Unpacking $ZIP_FILE..."
-            unzip -o "$ZIP_FILE" -d .
+          if [ -n "$ZIP_FILE" ] && [ -f "$ZIP_FILE" ]; then
+            echo "Selected archive: $ZIP_FILE"
+            rm -rf src build.gradle gradle.properties settings.gradle
+            unzip -qo "$ZIP_FILE" -x ".github/*" -d .
             if [ ! -f "build.gradle" ]; then
               SUBDIR=$(find . -maxdepth 2 -name "build.gradle" -printf "%h\n" | head -n 1)
               if [ -n "$SUBDIR" ] && [ "$SUBDIR" != "." ]; then
@@ -31,9 +34,9 @@ jobs:
               fi
             fi
           fi
-          ls -la
+          ls -lh
 
-      - name: Auto-resolve latest Fabric Loader & API for 26.2
+      - name: Resolve Fabric Loader, API & verified Maven Central LWJGL version
         shell: python3 {0}
         run: |
           import json, re, urllib.request, xml.etree.ElementTree as ET
@@ -47,6 +50,14 @@ jobs:
               req = urllib.request.Request(url, headers={"User-Agent": "ZYR-CI/1.0"})
               with urllib.request.urlopen(req, timeout=20) as r:
                   return r.read().decode("utf-8")
+
+          def url_ok(url):
+              try:
+                  req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "ZYR-CI/1.0"})
+                  with urllib.request.urlopen(req, timeout=10) as r:
+                      return r.status == 200
+              except Exception:
+                  return False
 
           try:
               loaders = json.loads(fetch("https://meta.fabricmc.net/v2/versions/loader"))
@@ -66,6 +77,25 @@ jobs:
                   print("Resolved fabric_version:", latest_api)
           except Exception as e:
               print("Fabric API lookup skipped:", e)
+
+          lwjgl_ver = "3.3.6"
+          try:
+              xml_data = fetch("https://repo.maven.apache.org/maven2/org/lwjgl/lwjgl-freetype/maven-metadata.xml")
+              root = ET.fromstring(xml_data)
+              all_vers = [el.text for el in root.findall(".//version") if el.text and "SNAPSHOT" not in el.text]
+              candidates = (["3.4.1"] if "3.4.1" in all_vers else []) + list(reversed(all_vers[-5:])) + ["3.3.6"]
+              for cand in candidates:
+                  if url_ok(f"https://repo.maven.apache.org/maven2/org/lwjgl/lwjgl-freetype/{cand}/lwjgl-freetype-{cand}.pom"):
+                      lwjgl_ver = cand
+                      break
+              print("Verified Maven Central lwjgl-freetype version:", lwjgl_ver)
+          except Exception as e:
+              print("LWJGL lookup fallback:", e)
+
+          if re.search(r"(?m)^lwjgl_fallback_version=", text):
+              text = re.sub(r"(?m)^lwjgl_fallback_version=.*$", f"lwjgl_fallback_version={lwjgl_ver}", text)
+          else:
+              text += f"\nlwjgl_fallback_version={lwjgl_ver}\n"
 
           with open(props_path, "w", encoding="utf-8") as f:
               f.write(text)
