@@ -15,16 +15,19 @@ jobs:
       - name: Auto-unpack ZYR ZIP if uploaded as archive
         shell: bash
         run: |
-          if [ ! -f "build.gradle" ]; then
+          ZIP_FILE=""
+          if [ -f "ZYR_Client_26.2.zip" ]; then
+            ZIP_FILE="ZYR_Client_26.2.zip"
+          elif [ ! -f "build.gradle" ]; then
             ZIP_FILE=$(find . -maxdepth 2 -name "*.zip" | head -n 1)
-            if [ -n "$ZIP_FILE" ]; then
-              echo "Unpacking $ZIP_FILE..."
-              unzip -o "$ZIP_FILE" -d .
-              if [ ! -f "build.gradle" ]; then
-                SUBDIR=$(find . -maxdepth 2 -name "build.gradle" -printf "%h\n" | head -n 1)
-                if [ -n "$SUBDIR" ] && [ "$SUBDIR" != "." ]; then
-                  cp -r "$SUBDIR"/. .
-                fi
+          fi
+          if [ -n "$ZIP_FILE" ]; then
+            echo "Unpacking $ZIP_FILE..."
+            unzip -o "$ZIP_FILE" -d .
+            if [ ! -f "build.gradle" ]; then
+              SUBDIR=$(find . -maxdepth 2 -name "build.gradle" -printf "%h\n" | head -n 1)
+              if [ -n "$SUBDIR" ] && [ "$SUBDIR" != "." ]; then
+                cp -r "$SUBDIR"/. .
               fi
             fi
           fi
