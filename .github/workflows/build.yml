@@ -1,144 +1,73 @@
-name: Build Burnout Visuals 3.3 BNV (Minecraft 26.2)
+name: Build ZYR Client (26.2)
 
 on:
   push:
     branches: [ main, master ]
-  pull_request:
   workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Unpack latest Burnout ZIP archive cleanly
+      - name: Auto-unpack ZYR ZIP if uploaded as archive
+        shell: bash
         run: |
-          ZIP_FILE=""
-          for pattern in "*Fixed*.zip" "*BNV*.zip" "*26.2*.zip" "*.zip"; do
-            FOUND=$(ls -1 $pattern 2>/dev/null | sort | tail -n 1 || true)
-            if [ -n "$FOUND" ]; then
-              ZIP_FILE="$FOUND"
-              break
-            fi
-          done
-          if [ -n "$ZIP_FILE" ]; then
-            echo "Unpacking $ZIP_FILE..."
-            rm -rf src build.gradle settings.gradle gradle.properties
-            unzip -o "$ZIP_FILE" -x ".github/*" -d .
-            if [ ! -f "build.gradle" ]; then
-              SUBDIR=$(find . -maxdepth 2 -name "build.gradle" -printf "%h\n" | head -n 1)
-              if [ -n "$SUBDIR" ] && [ "$SUBDIR" != "." ]; then
-                cp -r "$SUBDIR"/* .
+          if [ ! -f "build.gradle" ]; then
+            ZIP_FILE=$(find . -maxdepth 2 -name "*.zip" | head -n 1)
+            if [ -n "$ZIP_FILE" ]; then
+              echo "Unpacking $ZIP_FILE..."
+              unzip -o "$ZIP_FILE" -d .
+              if [ ! -f "build.gradle" ]; then
+                SUBDIR=$(find . -maxdepth 2 -name "build.gradle" -printf "%h\n" | head -n 1)
+                if [ -n "$SUBDIR" ] && [ "$SUBDIR" != "." ]; then
+                  cp -r "$SUBDIR"/. .
+                fi
               fi
             fi
           fi
           ls -la
 
-      - name: Resolve exact Fabric 26.2 and Gradle versions
-        id: resolve
+      - name: Auto-resolve latest Fabric Loader & API for 26.2
+        shell: python3 {0}
         run: |
-          python3 - << 'PYEOF'
-          import json, os, re, urllib.request
-          from pathlib import Path
+          import json, re, urllib.request, xml.etree.ElementTree as ET
+
+          mc = "26.2"
+          props_path = "gradle.properties"
+          with open(props_path, "r", encoding="utf-8") as f:
+              text = f.read()
 
           def fetch(url):
-              req = urllib.request.Request(url, headers={"User-Agent": "BurnoutVisuals-CI/3.3.3"})
-              with urllib.request.urlopen(req, timeout=25) as r:
+              req = urllib.request.Request(url, headers={"User-Agent": "ZYR-CI/1.0"})
+              with urllib.request.urlopen(req, timeout=20) as r:
                   return r.read().decode("utf-8")
 
-          def ver_nums(v):
-              return [int(x) for x in re.findall(r"\d+", v.split("+")[0].split("-")[0])]
-
-          def ver_key(v):
-              is_stable = 0 if ("SNAPSHOT" in v or "alpha" in v or "beta" in v or "rc" in v.lower() or "milestone" in v.lower()) else 1
-              return (ver_nums(v), is_stable, v)
-
-          props_path = Path("gradle.properties")
-          props = props_path.read_text(encoding="utf-8")
-
-          def set_prop(text, key, val):
-              if re.search(rf"^{key}=", text, re.M):
-                  return re.sub(rf"^{key}=.*", f"{key}={val}", text, flags=re.M)
-              return text + f"\n{key}={val}\n"
-
-          games = json.loads(fetch("https://meta.fabricmc.net/v2/versions/game"))
-          game_ids = [g["version"] for g in games]
-          mc_ver = "26.2"
-          if mc_ver not in game_ids:
-              matches = [v for v in game_ids if v.startswith("26.2")]
-              if matches:
-                  mc_ver = matches[0]
-              else:
-                  stable = [g["version"] for g in games if g.get("stable") and g["version"].startswith("26.")]
-                  if stable:
-                      mc_ver = stable[0]
-          print("minecraft_version:", mc_ver)
-          props = set_prop(props, "minecraft_version", mc_ver)
-
-          loaders = json.loads(fetch(f"https://meta.fabricmc.net/v2/versions/loader/{mc_ver}"))
-          if loaders:
-              loader_ver = loaders[0]["loader"]["version"]
-              print("loader_version:", loader_ver)
-              props = set_prop(props, "loader_version", loader_ver)
-
-          loom_xml = fetch("https://maven.fabricmc.net/net/fabricmc/fabric-loom/net.fabricmc.fabric-loom.gradle.plugin/maven-metadata.xml")
-          loom_vers = re.findall(r"<version>([^<]+)</version>", loom_xml)
-          stable_loom = sorted([v for v in loom_vers if "SNAPSHOT" not in v and "alpha" not in v], key=ver_key)
-          loom_ver = stable_loom[-1] if stable_loom else (sorted(loom_vers, key=ver_key)[-1] if loom_vers else "1.20.2")
-          print("loom_version:", loom_ver)
-          props = set_prop(props, "loom_version", loom_ver)
-
-          fapi_xml = fetch("https://maven.fabricmc.net/net/fabricmc/fabric-api/fabric-api/maven-metadata.xml")
-          fapi_vers = re.findall(r"<version>([^<]+)</version>", fapi_xml)
-          exact_fapi = sorted([v for v in fapi_vers if v.endswith(f"+{mc_ver}")], key=ver_key)
-          if not exact_fapi:
-              major_minor = ".".join(mc_ver.split(".")[:2])
-              exact_fapi = sorted([v for v in fapi_vers if f"+{major_minor}" in v], key=ver_key)
-          if exact_fapi:
-              fapi_ver = exact_fapi[-1]
-              print("fabric_version:", fapi_ver)
-              props = set_prop(props, "fabric_version", fapi_ver)
-
-          props_path.write_text(props, encoding="utf-8")
-
-          min_gradle = "9.9.0"
           try:
-              mod_url = f"https://maven.fabricmc.net/net/fabricmc/fabric-loom/fabric-loom/{loom_ver}/fabric-loom-{loom_ver}.module"
-              mod_json = json.loads(fetch(mod_url))
-              for variant in mod_json.get("variants", []):
-                  attrs = variant.get("attributes", {})
-                  if "org.gradle.plugin.api-version" in attrs:
-                      min_gradle = attrs["org.gradle.plugin.api-version"]
-                      break
-          except Exception:
-              pass
+              loaders = json.loads(fetch("https://meta.fabricmc.net/v2/versions/loader"))
+              stable = next((x["version"] for x in loaders if x.get("stable")), loaders[0]["version"])
+              text = re.sub(r"(?m)^loader_version=.*$", f"loader_version={stable}", text)
+              print("Resolved loader_version:", stable)
+          except Exception as e:
+              print("Loader lookup skipped:", e)
 
-          gradle_ver = min_gradle
           try:
-              cur = json.loads(fetch("https://services.gradle.org/versions/current"))
-              cur_v = cur.get("version", "")
-              if cur_v and ver_nums(cur_v) >= ver_nums(min_gradle):
-                  gradle_ver = cur_v
-              else:
-                  all_v = json.loads(fetch("https://services.gradle.org/versions/all"))
-                  candidates = [
-                      x["version"] for x in all_v
-                      if not x.get("snapshot") and not x.get("nightly") and not x.get("rcFor")
-                      and ver_nums(x["version"]) >= ver_nums(min_gradle)
-                  ]
-                  gradle_ver = candidates[0] if candidates else min_gradle
-          except Exception:
-              pass
+              xml_data = fetch("https://maven.fabricmc.net/net/fabricmc/fabric-api/fabric-api/maven-metadata.xml")
+              root = ET.fromstring(xml_data)
+              versions = [el.text for el in root.findall(".//version") if el.text and el.text.endswith(f"+{mc}")]
+              if versions:
+                  latest_api = versions[-1]
+                  text = re.sub(r"(?m)^fabric_version=.*$", f"fabric_version={latest_api}", text)
+                  print("Resolved fabric_version:", latest_api)
+          except Exception as e:
+              print("Fabric API lookup skipped:", e)
 
-          print("Resolved gradle_version:", gradle_ver)
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
-              f.write(f"gradle_version={gradle_ver}\n")
-          PYEOF
+          with open(props_path, "w", encoding="utf-8") as f:
+              f.write(text)
 
-      - name: Set up Java 25
+      - name: Setup Java 25
         uses: actions/setup-java@v4
         with:
           java-version: '25'
@@ -147,58 +76,17 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: ${{ steps.resolve.outputs.gradle_version }}
+          gradle-version: '9.2.1'
 
-      - name: Verify MC 26.2 GUI signatures safely
-        run: |
-          gradle dependencies --no-daemon || true
-          python3 - << 'PYEOF'
-          import re, zipfile
-          from pathlib import Path
+      - name: Build ZYR Client JAR
+        run: gradle build --no-daemon --stacktrace
 
-          mc_jars = list(Path(".gradle").rglob("*minecraft*.jar")) + list(Path.home().joinpath(".gradle/caches/fabric-loom").rglob("*minecraft*.jar"))
-          mc_jar = None
-          has_extractor = False
-          has_guigraphics = False
-          for jar in mc_jars:
-              try:
-                  with zipfile.ZipFile(jar, "r") as zf:
-                      names = set(zf.namelist())
-                      if "net/minecraft/client/gui/GuiGraphicsExtractor.class" in names:
-                          has_extractor = True
-                          mc_jar = jar
-                          break
-                      if "net/minecraft/client/gui/GuiGraphics.class" in names:
-                          has_guigraphics = True
-                          mc_jar = jar
-                          break
-              except Exception:
-                  pass
-
-          print(f"Detected MC JAR={mc_jar}, GuiGraphicsExtractor={has_extractor}, GuiGraphics={has_guigraphics}")
-          for jf in Path("src/main/java").rglob("*.java"):
-              txt = jf.read_text(encoding="utf-8")
-              orig = txt
-              if has_extractor:
-                  txt = re.sub(r"\bGuiGraphics\b", "GuiGraphicsExtractor", txt)
-              elif has_guigraphics:
-                  txt = re.sub(r"\bGuiGraphicsExtractor\b", "GuiGraphics", txt)
-                  txt = txt.replace("public void extractRenderState(", "public void render(")
-                  txt = txt.replace("super.extractRenderState(", "super.render(")
-              if txt != orig:
-                  jf.write_text(txt, encoding="utf-8")
-                  print("Normalized:", jf)
-          PYEOF
-
-      - name: Build Mod JAR
-        run: gradle build --no-daemon
-
-      - name: Upload Mod Artifact
+      - name: Upload ZYR JAR Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: burnout-visuals-26.2-bnv-jar
+          name: zyr-client-26.2-jar
           path: |
             build/libs/*.jar
             !build/libs/*-sources.jar
-            !build/libs/*-dev.jar
-            
+          if-no-files-found: error
+          
