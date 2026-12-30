@@ -24,13 +24,9 @@ jobs:
         with:
           gradle-version: '9.2.1'
 
-      - name: Prepare Source (Auto-Unpack ZIP)
+      - name: Prepare Source (Auto-Unpack Latest ZIP)
         run: |
-          if [ -f "ZYR-Complete-Cheats-v2.3-HD-26.2.zip" ]; then
-            ZIP_FILE="ZYR-Complete-Cheats-v2.3-HD-26.2.zip"
-          else
-            ZIP_FILE=$(ls -t *.zip 2>/dev/null | head -n 1 || true)
-          fi
+          ZIP_FILE=$(ls -1 *.zip 2>/dev/null | sort -V | tail -n 1 || true)
 
           if [ -n "$ZIP_FILE" ]; then
             echo "Unpacking $ZIP_FILE ..."
@@ -50,10 +46,30 @@ jobs:
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
           echo "Using project directory: $PROJECT_DIR"
 
+      - name: Resolve MC 26.2 JAR & Auto-Adapt API
+        run: |
+          cd "$PROJECT_DIR"
+          gradle writeMcClasspath --no-daemon
+          if [ -f "tools/adapt_mc262.py" ]; then
+            python3 tools/adapt_mc262.py "."
+          fi
+
       - name: Build JAR
         run: |
           cd "$PROJECT_DIR"
-          gradle build --no-daemon --stacktrace
+          set +e
+          gradle build --no-daemon > _build.log 2>&1
+          EXIT_CODE=$?
+          set -e
+
+          if [ "$EXIT_CODE" -ne 0 ]; then
+            echo "================ COMPILE ERRORS (CLEAN) ================"
+            grep -n -C 2 "error:" _build.log | head -n 90 || tail -n 80 _build.log
+            echo "========================================================"
+            exit "$EXIT_CODE"
+          else
+            tail -n 30 _build.log
+          fi
 
       - name: Collect Built JAR
         if: success()
@@ -62,28 +78,9 @@ jobs:
           find "$PROJECT_DIR/build/libs" -maxdepth 1 -name "*.jar" ! -name "*-sources.jar" -exec cp {} out_jar/ \;
           ls -lh out_jar/
 
-      - name: Diagnostics on Compile Failure (MC 26.2 API Dump)
-        if: failure()
-        run: |
-          MC_JAR=$(find "$PROJECT_DIR/.gradle" ~/.gradle -name "*minecraft*26.2*.jar" ! -name "*sources*" 2>/dev/null | head -n 1)
-          echo "Found JAR: $MC_JAR"
-          if [ -n "$MC_JAR" ]; then
-            for CLS in \
-              net.minecraft.client.Minecraft \
-              net.minecraft.client.player.LocalPlayer \
-              net.minecraft.client.multiplayer.MultiPlayerGameMode \
-              net.minecraft.client.multiplayer.ClientPacketListener \
-              net.minecraft.world.entity.Entity \
-              net.minecraft.world.entity.LivingEntity \
-              net.minecraft.network.protocol.game.ServerboundMovePlayerPacket; do
-              echo "--- $CLS ---"
-              javap -cp "$MC_JAR" -public "$CLS" 2>/dev/null | head -n 45 || true
-            done
-          fi
-
       - name: Upload Built JAR
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: ZYR-Client-Cheats-v2.3-HD-26.2
+          name: ZYR-Client-Cheats-v2.6-HD-26.2
           path: out_jar/*.jar
