@@ -1,4 +1,4 @@
-name: Build ZYR Visuals v3.0 (1.21.11)
+name: Build ZYR Visuals v4.0 GPU (1.21.11)
 
 on:
   push:
@@ -12,14 +12,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Unpack ZYR Visuals v3.0 1.21.11 ZIP cleanly
+      - name: Unpack ZYR Visuals v4.0 1.21.11 ZIP cleanly
         shell: bash
         run: |
           ZIP_FILE=""
-          if [ -f "ZYR_Visuals_v3_1.21.11.zip" ]; then
-            ZIP_FILE="ZYR_Visuals_v3_1.21.11.zip"
+          if [ -f "ZYR_Visuals_v4_1.21.11.zip" ]; then
+            ZIP_FILE="ZYR_Visuals_v4_1.21.11.zip"
           else
-            ZIP_FILE=$(ls -1t *v3*1.21.11*.zip *1.21.11*.zip *ZYR*Visuals*.zip *.zip 2>/dev/null | grep -v "Grey_PvP" | head -n 1 || true)
+            ZIP_FILE=$(ls -1t *v4*1.21.11*.zip *1.21.11*.zip *ZYR*Visuals*.zip *.zip 2>/dev/null | grep -v "Grey_PvP" | head -n 1 || true)
           fi
           if [ -n "$ZIP_FILE" ] && [ -f "$ZIP_FILE" ]; then
             echo "Selected archive: $ZIP_FILE"
@@ -80,7 +80,7 @@ jobs:
         with:
           gradle-version: '9.2.1'
 
-      - name: Auto-verify exact 1.21.11 bytecode signatures (ZERO reflection!)
+      - name: Auto-verify exact 1.21.11 GPU 3D & UI bytecode signatures
         shell: python3 {0}
         run: |
           import os, re, subprocess
@@ -114,6 +114,44 @@ jobs:
               replace_all("net.minecraft.resources.Identifier", "net.minecraft.resources.ResourceLocation")
               replace_all("Identifier.", "ResourceLocation.")
               replace_all("Identifier ", "ResourceLocation ")
+
+          if not javap("net.minecraft.client.model.player.PlayerModel") and javap("net.minecraft.client.model.PlayerModel"):
+              replace_all("net.minecraft.client.model.player.PlayerModel", "net.minecraft.client.model.PlayerModel")
+
+          if not javap("net.minecraft.client.renderer.rendertype.RenderTypes"):
+              replace_all("import net.minecraft.client.renderer.rendertype.RenderTypes;\n", "")
+              replace_all("net.minecraft.client.renderer.rendertype.RenderType", "net.minecraft.client.renderer.RenderType")
+              replace_all("RenderTypes.", "RenderType.")
+          elif not javap("net.minecraft.client.renderer.rendertype.RenderType") and javap("net.minecraft.client.renderer.RenderType"):
+              replace_all("net.minecraft.client.renderer.rendertype.RenderType", "net.minecraft.client.renderer.RenderType")
+
+          has_snc = bool(javap("net.minecraft.client.renderer.SubmitNodeCollector"))
+          print("Has SubmitNodeCollector:", has_snc)
+          if not has_snc:
+              c3d_p = "src/main/java/com/zyr/render/Cosmetic3DRenderer.java"
+              c3d = open(c3d_p, encoding="utf-8").read()
+              c3d = c3d.replace("net.minecraft.client.renderer.SubmitNodeCollector", "net.minecraft.client.renderer.MultiBufferSource")
+              c3d = c3d.replace("SubmitNodeCollector", "MultiBufferSource")
+              c3d = c3d.replace("collector.submitCustomGeometry(poseStack, rt, drawer::draw);", "drawer.draw(poseStack.last(), collector.getBuffer(rt));")
+              open(c3d_p, "w", encoding="utf-8").write(c3d)
+
+              ihr_p = "src/main/java/com/zyr/mixin/ItemInHandRendererMixin.java"
+              ihr = open(ihr_p, encoding="utf-8").read()
+              ihr = ihr.replace("net.minecraft.client.renderer.SubmitNodeCollector", "net.minecraft.client.renderer.MultiBufferSource")
+              ihr = ihr.replace("SubmitNodeCollector", "MultiBufferSource")
+              open(ihr_p, "w", encoding="utf-8").write(ihr)
+
+              ler_p = "src/main/java/com/zyr/mixin/LivingEntityRendererMixin.java"
+              ler = open(ler_p, encoding="utf-8").read()
+              ler = ler.replace("import net.minecraft.client.renderer.SubmitNodeCollector;", "import net.minecraft.client.renderer.MultiBufferSource;")
+              ler = ler.replace("import net.minecraft.client.renderer.state.CameraRenderState;\n", "")
+              ler = ler.replace('method = "submit"', 'method = "render"')
+              ler = ler.replace("SubmitNodeCollector collector,\n                                          CameraRenderState cameraState", "MultiBufferSource collector, int packedLight")
+              open(ler_p, "w", encoding="utf-8").write(ler)
+          else:
+              ler_out = javap("net.minecraft.client.renderer.entity.LivingEntityRenderer")
+              if " submit(" not in ler_out and " render(" in ler_out:
+                  replace_all('method = "submit"', 'method = "render"')
 
           cam_out = javap("net.minecraft.client.Camera")
           cm_math_path = "src/main/java/com/zyr/core/CameraMath.java"
@@ -197,22 +235,14 @@ jobs:
           dt_out = javap("net.minecraft.client.DeltaTracker")
           if "getGameTimeDeltaPartialTick(boolean)" not in dt_out:
               cl_p = "src/main/java/com/zyr/ZyrVisualsClient.java"
-              cl_t = open(cl_p, encoding="utf-8").read()
-              cl_t = cl_t.replace("tickCounter.getGameTimeDeltaPartialTick(true)", "1.0f")
-              open(cl_p, "w", encoding="utf-8").write(cl_t)
+              open(cl_p, "w", encoding="utf-8").write(open(cl_p, encoding="utf-8").read().replace("tickCounter.getGameTimeDeltaPartialTick(true)", "1.0f"))
 
           if not javap("net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry"):
               cl_path = "src/main/java/com/zyr/ZyrVisualsClient.java"
               cl = open(cl_path, encoding="utf-8").read()
-              cl = cl.replace(
-                  "import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;",
-                  "import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;"
-              )
-              cl = re.sub(
-                  r"HudElementRegistry\.addLast\([^;]+\);",
-                  "HudRenderCallback.EVENT.register((graphics, tickCounter) -> HudOverlay.render(graphics, tickCounter.getGameTimeDeltaPartialTick(true)));",
-                  cl
-              )
+              cl = cl.replace("import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;", "import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;")
+              cl = re.sub(r"HudElementRegistry\.addLast\([^;]+\);",
+                          "HudRenderCallback.EVENT.register((graphics, tickCounter) -> HudOverlay.render(graphics, tickCounter.getGameTimeDeltaPartialTick(true)));", cl)
               open(cl_path, "w", encoding="utf-8").write(cl)
 
           if "getMaxZoom(double)" in cam_out and "getMaxZoom(float)" not in cam_out:
@@ -253,13 +283,11 @@ jobs:
           se_out = javap("net.minecraft.sounds.SoundEvents")
           if "SoundEvent UI_BUTTON_CLICK;" in se_out:
               mb_path = "src/main/java/com/zyr/core/McBridge.java"
-              mb = open(mb_path, encoding="utf-8").read()
-              mb = mb.replace("SoundEvents.UI_BUTTON_CLICK.value()", "SoundEvents.UI_BUTTON_CLICK")
-              open(mb_path, "w", encoding="utf-8").write(mb)
+              open(mb_path, "w", encoding="utf-8").write(open(mb_path, encoding="utf-8").read().replace("SoundEvents.UI_BUTTON_CLICK.value()", "SoundEvents.UI_BUTTON_CLICK"))
 
-          print("All 1.21.11 bytecode signatures verified (ZERO reflection on Camera/Pose/DeltaTracker).")
+          print("All 1.21.11 GPU 3D & UI bytecode signatures verified!")
 
-      - name: Build ZYR Visuals v3.0 JAR
+      - name: Build ZYR Visuals v4.0 GPU JAR
         shell: bash
         run: |
           set -o pipefail
@@ -269,10 +297,10 @@ jobs:
             exit 1
           }
 
-      - name: Upload ZYR Visuals v3.0 JAR
+      - name: Upload ZYR Visuals v4.0 GPU JAR
         uses: actions/upload-artifact@v4
         with:
-          name: zyr-visuals-v3-1.21.11
+          name: zyr-visuals-v4-1.21.11
           path: |
             build/libs/*.jar
             !build/libs/*-sources.jar
