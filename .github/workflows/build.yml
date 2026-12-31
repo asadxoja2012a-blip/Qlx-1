@@ -1,4 +1,4 @@
-name: Build ZYR Client (Fabric 26.2)
+name: Build ZYR Visuals (1.21.11)
 
 on:
   push:
@@ -8,79 +8,212 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Java 25
+      - name: Unpack ZYR Visuals 1.21.11 ZIP cleanly
+        shell: bash
+        run: |
+          ZIP_FILE=""
+          if [ -f "ZYR_Visuals_Stage1_1.21.11.zip" ]; then
+            ZIP_FILE="ZYR_Visuals_Stage1_1.21.11.zip"
+          else
+            ZIP_FILE=$(ls -1t *1.21.11*.zip *ZYR*Visuals*.zip *.zip 2>/dev/null | grep -v "Grey_PvP" | head -n 1 || true)
+          fi
+          if [ -n "$ZIP_FILE" ] && [ -f "$ZIP_FILE" ]; then
+            echo "Selected archive: $ZIP_FILE"
+            rm -rf src build.gradle gradle.properties settings.gradle
+            unzip -qo "$ZIP_FILE" -x ".github/*" -d .
+            if [ ! -f "build.gradle" ]; then
+              SUBDIR=$(find . -maxdepth 2 -name "build.gradle" -printf "%h\n" | head -n 1)
+              if [ -n "$SUBDIR" ] && [ "$SUBDIR" != "." ]; then
+                cp -r "$SUBDIR"/. .
+              fi
+            fi
+          fi
+          ls -lh
+
+      - name: Resolve exact Fabric Loader & Fabric API for 1.21.11
+        shell: python3 {0}
+        run: |
+          import json, re, urllib.request, xml.etree.ElementTree as ET
+
+          mc = "1.21.11"
+          props_path = "gradle.properties"
+          text = open(props_path, encoding="utf-8").read()
+
+          def fetch(url):
+              req = urllib.request.Request(url, headers={"User-Agent": "ZYR-CI/1.0"})
+              with urllib.request.urlopen(req, timeout=20) as r:
+                  return r.read().decode("utf-8")
+
+          try:
+              loaders = json.loads(fetch("https://meta.fabricmc.net/v2/versions/loader"))
+              stable = next((x["version"] for x in loaders if x.get("stable")), loaders[0]["version"])
+              text = re.sub(r"(?m)^loader_version=.*$", f"loader_version={stable}", text)
+              print("Resolved loader_version:", stable)
+          except Exception as e:
+              print("Loader lookup skipped:", e)
+
+          try:
+              xml_data = fetch("https://maven.fabricmc.net/net/fabricmc/fabric-api/fabric-api/maven-metadata.xml")
+              root = ET.fromstring(xml_data)
+              versions = [el.text for el in root.findall(".//version") if el.text and el.text.endswith(f"+{mc}")]
+              if versions:
+                  latest_api = versions[-1]
+                  text = re.sub(r"(?m)^fabric_version=.*$", f"fabric_version={latest_api}", text)
+                  print("Resolved fabric_version:", latest_api)
+          except Exception as e:
+              print("Fabric API lookup skipped:", e)
+
+          open(props_path, "w", encoding="utf-8").write(text)
+
+      - name: Setup Java 21
         uses: actions/setup-java@v4
         with:
-          java-version: '25'
+          java-version: '21'
           distribution: 'temurin'
 
-      - name: Setup Gradle 9.2.1
+      - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.2.1'
 
-      - name: Prepare Source (Auto-Unpack Latest ZIP)
+      - name: Auto-verify exact 1.21.11 bytecode signatures
+        shell: python3 {0}
         run: |
-          ZIP_FILE=$(ls -1 *.zip 2>/dev/null | sort -V | tail -n 1 || true)
+          import os, re, subprocess
 
-          if [ -n "$ZIP_FILE" ]; then
-            echo "Unpacking $ZIP_FILE ..."
-            rm -rf _zyr_src
-            mkdir -p _zyr_src
-            unzip -oq "$ZIP_FILE" -d _zyr_src
-            GRADLE_FILE=$(find _zyr_src -maxdepth 2 -name "build.gradle" | head -n 1)
-            if [ -z "$GRADLE_FILE" ]; then
-              echo "ERROR: build.gradle not found inside $ZIP_FILE"
-              exit 1
-            fi
-            PROJECT_DIR=$(dirname "$GRADLE_FILE")
-          else
-            PROJECT_DIR="."
-          fi
+          out = subprocess.check_output(
+              ["gradle", "printCompileClasspath", "--no-daemon", "-q"],
+              text=True, stderr=subprocess.STDOUT
+          )
+          jars = [line[3:].strip() for line in out.splitlines() if line.startswith("CP:")]
+          cp = os.pathsep.join(jars)
 
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Using project directory: $PROJECT_DIR"
+          def javap(cls):
+              p = subprocess.run(["javap", "-cp", cp, "-p", cls], capture_output=True, text=True)
+              return p.stdout if p.returncode == 0 else ""
 
-      - name: Resolve MC 26.2 JAR & Auto-Adapt API
+          def all_java_files():
+              res = []
+              for root, _, files in os.walk("src/main/java"):
+                  for f in files:
+                      if f.endswith(".java"):
+                          res.append(os.path.join(root, f))
+              return res
+
+          def replace_all(old, new):
+              for jf in all_java_files():
+                  txt = open(jf, encoding="utf-8").read()
+                  if old in txt:
+                      open(jf, "w", encoding="utf-8").write(txt.replace(old, new))
+
+          if not javap("net.minecraft.resources.Identifier"):
+              replace_all("net.minecraft.resources.Identifier", "net.minecraft.resources.ResourceLocation")
+              replace_all("Identifier.", "ResourceLocation.")
+              replace_all("Identifier ", "ResourceLocation ")
+
+          gfx_out = javap("net.minecraft.client.gui.GuiGraphics")
+          if not gfx_out:
+              gfx_out = javap("net.minecraft.client.gui.GuiGraphicsExtractor")
+              replace_all("net.minecraft.client.gui.GuiGraphics", "net.minecraft.client.gui.GuiGraphicsExtractor")
+              replace_all("GuiGraphics", "GuiGraphicsExtractor")
+
+          zd_path = "src/main/java/com/zyr/gui/ZyrDraw.java"
+          zd = open(zd_path, encoding="utf-8").read()
+          if " drawString(" not in gfx_out and " text(" in gfx_out:
+              zd = zd.replace("g.drawString(", "g.text(")
+
+          blit_lines = [l.strip() for l in gfx_out.splitlines() if " blit(" in l]
+          if any("RenderPipeline" in bl for bl in blit_lines):
+              has_10 = any("float, float, int, int, int, int)" in bl for bl in blit_lines)
+              has_12 = any("float, float, int, int, int, int, int, int)" in bl for bl in blit_lines)
+              if not has_10 and has_12:
+                  zd = zd.replace(
+                      "g.blit(RenderPipelines.GUI_TEXTURED, LOGO_TEX, x, y, 0.0f, 0.0f, w, h, w, h);",
+                      "g.blit(RenderPipelines.GUI_TEXTURED, LOGO_TEX, x, y, 0.0f, 0.0f, w, h, w, h, w, h);"
+                  )
+          elif not javap("net.minecraft.client.renderer.RenderPipelines"):
+              zd = zd.replace("import net.minecraft.client.renderer.RenderPipelines;", "import net.minecraft.client.renderer.RenderType;")
+              zd = zd.replace("RenderPipelines.GUI_TEXTURED", "RenderType::guiTextured")
+          open(zd_path, "w", encoding="utf-8").write(zd)
+
+          scr_out = javap("net.minecraft.client.gui.screens.Screen")
+          if " render(" not in scr_out and " extractRenderState(" in scr_out:
+              replace_all("public void render(", "public void extractRenderState(")
+              replace_all('method = "render"', 'method = "extractRenderState"')
+          if " renderBackground(" not in scr_out and " extractBackground(" in scr_out:
+              replace_all("public void renderBackground(", "public void extractBackground(")
+
+          if not javap("net.minecraft.client.input.MouseButtonEvent"):
+              hub_path = "src/main/java/com/zyr/gui/ZyrHubScreen.java"
+              hub = open(hub_path, encoding="utf-8").read()
+              hub = hub.replace("import net.minecraft.client.input.KeyEvent;\n", "")
+              hub = hub.replace("import net.minecraft.client.input.MouseButtonEvent;\n", "")
+              hub = hub.replace(
+                  "public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {\n        return handleClick(event.x(), event.y(), event.button());\n    }",
+                  "public boolean mouseClicked(double mx, double my, int button) {\n        return handleClick(mx, my, button);\n    }"
+              )
+              hub = hub.replace(
+                  "public boolean mouseReleased(MouseButtonEvent event) {\n        return handleRelease();\n    }",
+                  "public boolean mouseReleased(double mx, double my, int button) {\n        return handleRelease();\n    }"
+              )
+              hub = hub.replace(
+                  "public boolean keyPressed(KeyEvent event) {\n        return handleKey(event.key());\n    }",
+                  "public boolean keyPressed(int keyCode, int scanCode, int modifiers) {\n        return handleKey(keyCode);\n    }"
+              )
+              open(hub_path, "w", encoding="utf-8").write(hub)
+
+          win_out = javap("com.mojang.blaze3d.platform.Window")
+          if " handle()" not in win_out and " getWindow()" in win_out:
+              replace_all(".getWindow().handle()", ".getWindow().getWindow()")
+
+          inv_out = javap("net.minecraft.world.entity.player.Inventory")
+          if " getSelectedSlot()" not in inv_out:
+              replace_all(".getInventory().getSelectedSlot()", ".getInventory().selected")
+
+          if not javap("net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry"):
+              cl_path = "src/main/java/com/zyr/ZyrVisualsClient.java"
+              cl = open(cl_path, encoding="utf-8").read()
+              cl = cl.replace(
+                  "import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;",
+                  "import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;"
+              )
+              cl = re.sub(
+                  r"HudElementRegistry\.addLast\([^;]+\);",
+                  "HudRenderCallback.EVENT.register((graphics, tickCounter) -> HudOverlay.render(graphics));",
+                  cl
+              )
+              open(cl_path, "w", encoding="utf-8").write(cl)
+
+          cam_out = javap("net.minecraft.client.Camera")
+          if "getMaxZoom(double)" in cam_out and "getMaxZoom(float)" not in cam_out:
+              cm_path = "src/main/java/com/zyr/mixin/CameraMixin.java"
+              cm = open(cm_path, encoding="utf-8").read()
+              cm = cm.replace("float desiredDistance, CallbackInfoReturnable<Float>", "double desiredDistance, CallbackInfoReturnable<Double>")
+              cm = cm.replace("cir.getReturnValue()", "cir.getReturnValue().floatValue()")
+              cm = cm.replace("cir.setReturnValue(smoothed);", "cir.setReturnValue((double) smoothed);")
+              open(cm_path, "w", encoding="utf-8").write(cm)
+
+          print("Signature verification complete.")
+
+      - name: Build ZYR Visuals JAR
+        shell: bash
         run: |
-          cd "$PROJECT_DIR"
-          gradle writeMcClasspath --no-daemon
-          if [ -f "tools/adapt_mc262.py" ]; then
-            python3 tools/adapt_mc262.py "."
-          fi
+          set -o pipefail
+          gradle build --no-daemon 2>&1 | tee build_log.txt || {
+            echo "================ EXACT COMPILER ERRORS ================"
+            grep -E "error:|symbol:|location:|FAILURE:|What went wrong:" build_log.txt | head -n 60 || tail -n 60 build_log.txt
+            exit 1
+          }
 
-      - name: Build JAR
-        run: |
-          cd "$PROJECT_DIR"
-          set +e
-          gradle build --no-daemon > _build.log 2>&1
-          EXIT_CODE=$?
-          set -e
-
-          if [ "$EXIT_CODE" -ne 0 ]; then
-            echo "================ COMPILE ERRORS (CLEAN) ================"
-            grep -n -C 2 "error:" _build.log | head -n 90 || tail -n 80 _build.log
-            echo "========================================================"
-            exit "$EXIT_CODE"
-          else
-            tail -n 30 _build.log
-          fi
-
-      - name: Collect Built JAR
-        if: success()
-        run: |
-          mkdir -p out_jar
-          find "$PROJECT_DIR/build/libs" -maxdepth 1 -name "*.jar" ! -name "*-sources.jar" -exec cp {} out_jar/ \;
-          ls -lh out_jar/
-
-      - name: Upload Built JAR
-        if: success()
+      - name: Upload ZYR Visuals JAR
         uses: actions/upload-artifact@v4
         with:
-          name: ZYR-Client-Cheats-v2.6-HD-26.2
-          path: out_jar/*.jar
+          name: zyr-visuals-stage1-1.21.11
+          path: |
+            build/libs/*.jar
+            !build/libs/*-sources.jar
+          if-no-files-found: error
