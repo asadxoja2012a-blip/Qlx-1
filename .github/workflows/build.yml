@@ -1,4 +1,4 @@
-name: Build ZYR Visuals (1.21.11)
+name: Build ZYR Visuals v2.0 (1.21.11)
 
 on:
   push:
@@ -12,14 +12,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Unpack ZYR Visuals 1.21.11 ZIP cleanly
+      - name: Unpack ZYR Visuals v2.0 1.21.11 ZIP cleanly
         shell: bash
         run: |
           ZIP_FILE=""
-          if [ -f "ZYR_Visuals_Stage1_1.21.11.zip" ]; then
-            ZIP_FILE="ZYR_Visuals_Stage1_1.21.11.zip"
+          if [ -f "ZYR_Visuals_v2_1.21.11.zip" ]; then
+            ZIP_FILE="ZYR_Visuals_v2_1.21.11.zip"
           else
-            ZIP_FILE=$(ls -1t *1.21.11*.zip *ZYR*Visuals*.zip *.zip 2>/dev/null | grep -v "Grey_PvP" | head -n 1 || true)
+            ZIP_FILE=$(ls -1t *v2*1.21.11*.zip *1.21.11*.zip *ZYR*Visuals*.zip *.zip 2>/dev/null | grep -v "Grey_PvP" | head -n 1 || true)
           fi
           if [ -n "$ZIP_FILE" ] && [ -f "$ZIP_FILE" ]; then
             echo "Selected archive: $ZIP_FILE"
@@ -125,7 +125,6 @@ jobs:
           zd = open(zd_path, encoding="utf-8").read()
           if " drawString(" not in gfx_out and " text(" in gfx_out:
               zd = zd.replace("g.drawString(", "g.text(")
-
           blit_lines = [l.strip() for l in gfx_out.splitlines() if " blit(" in l]
           if any("RenderPipeline" in bl for bl in blit_lines):
               has_10 = any("float, float, int, int, int, int)" in bl for bl in blit_lines)
@@ -141,6 +140,11 @@ jobs:
           open(zd_path, "w", encoding="utf-8").write(zd)
 
           scr_out = javap("net.minecraft.client.gui.screens.Screen")
+          if " renderWithTooltipAndSubtitles(" not in scr_out:
+              if " renderWithTooltip(" in scr_out:
+                  replace_all("renderWithTooltipAndSubtitles", "renderWithTooltip")
+              elif " render(" in scr_out:
+                  replace_all("renderWithTooltipAndSubtitles", "render")
           if " render(" not in scr_out and " extractRenderState(" in scr_out:
               replace_all("public void render(", "public void extractRenderState(")
               replace_all('method = "render"', 'method = "extractRenderState"')
@@ -148,23 +152,19 @@ jobs:
               replace_all("public void renderBackground(", "public void extractBackground(")
 
           if not javap("net.minecraft.client.input.MouseButtonEvent"):
-              hub_path = "src/main/java/com/zyr/gui/ZyrHubScreen.java"
-              hub = open(hub_path, encoding="utf-8").read()
-              hub = hub.replace("import net.minecraft.client.input.KeyEvent;\n", "")
-              hub = hub.replace("import net.minecraft.client.input.MouseButtonEvent;\n", "")
-              hub = hub.replace(
-                  "public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {\n        return handleClick(event.x(), event.y(), event.button());\n    }",
-                  "public boolean mouseClicked(double mx, double my, int button) {\n        return handleClick(mx, my, button);\n    }"
-              )
-              hub = hub.replace(
-                  "public boolean mouseReleased(MouseButtonEvent event) {\n        return handleRelease();\n    }",
-                  "public boolean mouseReleased(double mx, double my, int button) {\n        return handleRelease();\n    }"
-              )
-              hub = hub.replace(
-                  "public boolean keyPressed(KeyEvent event) {\n        return handleKey(event.key());\n    }",
-                  "public boolean keyPressed(int keyCode, int scanCode, int modifiers) {\n        return handleKey(keyCode);\n    }"
-              )
-              open(hub_path, "w", encoding="utf-8").write(hub)
+              for sp in ["src/main/java/com/zyr/gui/ZyrHubScreen.java", "src/main/java/com/zyr/gui/HudEditorScreen.java"]:
+                  txt = open(sp, encoding="utf-8").read()
+                  txt = txt.replace("import net.minecraft.client.input.KeyEvent;\n", "")
+                  txt = txt.replace("import net.minecraft.client.input.MouseButtonEvent;\n", "")
+                  txt = txt.replace("public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {\n        return handleClick(event.x(), event.y(), event.button());\n    }",
+                                    "public boolean mouseClicked(double mx, double my, int button) {\n        return handleClick(mx, my, button);\n    }")
+                  txt = txt.replace("public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {\n        return handleClick(event.x(), event.y());\n    }",
+                                    "public boolean mouseClicked(double mx, double my, int button) {\n        return handleClick(mx, my);\n    }")
+                  txt = txt.replace("public boolean mouseReleased(MouseButtonEvent event) {\n        return handleRelease();\n    }",
+                                    "public boolean mouseReleased(double mx, double my, int button) {\n        return handleRelease();\n    }")
+                  txt = txt.replace("public boolean keyPressed(KeyEvent event) {\n        return handleKey(event.key());\n    }",
+                                    "public boolean keyPressed(int keyCode, int scanCode, int modifiers) {\n        return handleKey(keyCode);\n    }")
+                  open(sp, "w", encoding="utf-8").write(txt)
 
           win_out = javap("com.mojang.blaze3d.platform.Window")
           if " handle()" not in win_out and " getWindow()" in win_out:
@@ -183,7 +183,7 @@ jobs:
               )
               cl = re.sub(
                   r"HudElementRegistry\.addLast\([^;]+\);",
-                  "HudRenderCallback.EVENT.register((graphics, tickCounter) -> HudOverlay.render(graphics));",
+                  "HudRenderCallback.EVENT.register((graphics, tickCounter) -> HudOverlay.render(graphics, McBridge.partialTick(tickCounter)));",
                   cl
               )
               open(cl_path, "w", encoding="utf-8").write(cl)
@@ -192,14 +192,44 @@ jobs:
           if "getMaxZoom(double)" in cam_out and "getMaxZoom(float)" not in cam_out:
               cm_path = "src/main/java/com/zyr/mixin/CameraMixin.java"
               cm = open(cm_path, encoding="utf-8").read()
+              cm = cm.replace("getMaxZoom(F)F", "getMaxZoom(D)D")
+              cm = cm.replace("private float zyr$customF5Distance(float vanillaDist)", "private double zyr$customF5Distance(double vanillaDist)")
               cm = cm.replace("float desiredDistance, CallbackInfoReturnable<Float>", "double desiredDistance, CallbackInfoReturnable<Double>")
-              cm = cm.replace("cir.getReturnValue()", "cir.getReturnValue().floatValue()")
+              cm = cm.replace("SmoothAnim.updateF5(ord, desiredDistance)", "SmoothAnim.updateF5(ord, (float) desiredDistance)")
+              cm = cm.replace("SmoothAnim.updateF5(ord, cir.getReturnValue())", "SmoothAnim.updateF5(ord, cir.getReturnValue().floatValue())")
               cm = cm.replace("cir.setReturnValue(smoothed);", "cir.setReturnValue((double) smoothed);")
               open(cm_path, "w", encoding="utf-8").write(cm)
 
-          print("Signature verification complete.")
+          gr_out = javap("net.minecraft.client.renderer.GameRenderer")
+          if " double getFov(" in gr_out and " float getFov(" not in gr_out:
+              gr_path = "src/main/java/com/zyr/mixin/GameRendererMixin.java"
+              gr = open(gr_path, encoding="utf-8").read()
+              gr = gr.replace("CallbackInfoReturnable<Float>", "CallbackInfoReturnable<Double>")
+              gr = gr.replace("float fov = cir.getReturnValue();", "float fov = cir.getReturnValue().floatValue();")
+              gr = gr.replace("cir.setReturnValue(fov);", "cir.setReturnValue((double) fov);")
+              open(gr_path, "w", encoding="utf-8").write(gr)
 
-      - name: Build ZYR Visuals JAR
+          clv_out = javap("net.minecraft.client.multiplayer.ClientLevel")
+          if "Vec3 getSkyColor(" in clv_out and "int getSkyColor(" not in clv_out:
+              clm_path = "src/main/java/com/zyr/mixin/ClientLevelMixin.java"
+              clm = open(clm_path, encoding="utf-8").read()
+              clm = clm.replace("CallbackInfoReturnable<Integer>", "CallbackInfoReturnable<Vec3>")
+              clm = clm.replace(
+                  "cir.setReturnValue(customRgb);",
+                  "cir.setReturnValue(new Vec3(((customRgb >> 16) & 255) / 255.0, ((customRgb >> 8) & 255) / 255.0, (customRgb & 255) / 255.0));"
+              )
+              open(clm_path, "w", encoding="utf-8").write(clm)
+
+          se_out = javap("net.minecraft.sounds.SoundEvents")
+          if "SoundEvent UI_BUTTON_CLICK;" in se_out:
+              mb_path = "src/main/java/com/zyr/core/McBridge.java"
+              mb = open(mb_path, encoding="utf-8").read()
+              mb = mb.replace("SoundEvents.UI_BUTTON_CLICK.value()", "SoundEvents.UI_BUTTON_CLICK")
+              open(mb_path, "w", encoding="utf-8").write(mb)
+
+          print("All 1.21.11 bytecode signatures verified.")
+
+      - name: Build ZYR Visuals v2.0 JAR
         shell: bash
         run: |
           set -o pipefail
@@ -209,10 +239,10 @@ jobs:
             exit 1
           }
 
-      - name: Upload ZYR Visuals JAR
+      - name: Upload ZYR Visuals v2.0 JAR
         uses: actions/upload-artifact@v4
         with:
-          name: zyr-visuals-stage1-1.21.11
+          name: zyr-visuals-v2-1.21.11
           path: |
             build/libs/*.jar
             !build/libs/*-sources.jar
